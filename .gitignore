@@ -2,3 +2,5 @@ raw/
 data/
 tools/pdfbox.jar
 *.pdf
+knowledge-base/
+knowledge-base.zip
