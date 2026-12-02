@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ETCS Standards Bot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--line:#334155;--fg:#e2e8f0;--mut:#94a3b8;--acc:#38bdf8}
+  body{font-family:Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--fg);margin:0}
+  header{padding:16px 24px;border-bottom:1px solid var(--line)}
+  h1{margin:0;font-size:20px} header small{color:var(--mut)}
+  main{max-width:980px;margin:auto;padding:20px}
+  #q{width:100%;box-sizing:border-box;padding:14px;font-size:16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+  .row{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0;align-items:center;color:var(--mut);font-size:14px}
+  select,button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font-size:14px;cursor:pointer}
+  button.primary{background:#0369a1;border-color:#0369a1}
+  .hit{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:12px 0}
+  .src{font-size:12px;color:var(--acc);margin-bottom:6px;display:flex;justify-content:space-between;gap:8px}
+  .txt{line-height:1.5;font-size:14.5px;white-space:pre-wrap}
+  mark{background:#facc15;color:#111;border-radius:2px;padding:0 1px}
+  .score{color:var(--mut)}
+  #docs{font-size:13px;color:var(--mut);columns:2}
+  details{margin-top:24px}
+</style>
+</head>
+<body>
+<header>
+  <h1>ETCS Standards Bot</h1>
+  <small>Offline search over CENELEC EN 5012x/50716 and ERTMS/ETCS SUBSET-026 v3.6.0. Answers are quoted passages with source and page &mdash; nothing leaves this PC.</small>
+</header>
+<main>
+  <input id="q" placeholder="Ask e.g. 'what is Staff Responsible mode', 'independent verification requirements SIL4', or a clause like 3.6.5.1.2" autofocus>
+  <div class="row">
+    <label>Scope <select id="scope"><option value="">All</option><option>Cenelec</option><option>Subset-026</option></select></label>
+    <label>Results <select id="topn"><option>5</option><option selected>8</option><option>15</option></select></label>
+    <button id="copyPrompt" class="primary" title="Copies a grounded prompt with the top passages, to paste into an approved AI assistant">Copy as AI prompt</button>
+    <span id="stats"></span>
+  </div>
+  <div id="res"></div>
+  <details><summary>Indexed documents</summary><div id="docs"></div></details>
+</main>
+<script src="data/chunks.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const STOP = new Set('a an the of to in is are be and or for on with as by at from that this it its what which how when where does do can shall must should if not any all'.split(' '));
+const tok = s => (s.toLowerCase().match(/[a-z0-9]+(?:[.\-_/][a-z0-9]+)*/g) || []);
+const terms = s => { const out = []; for (const t of tok(s)) { out.push(t); if (/[.\-_/]/.test(t)) out.push(...t.split(/[.\-_/]/).filter(x=>x.length>1)); } return out; };
+
+// Build BM25 index
+const N = CHUNKS.length, df = new Map(); let totalLen = 0;
+CHUNKS.forEach(c => {
+  const tf = new Map(); const ts = terms(c.t); c.len = ts.length; totalLen += ts.length;
+  ts.forEach(t => tf.set(t, (tf.get(t)||0)+1));
+  c.tf = tf; c.lc = c.t.toLowerCase();
+  tf.forEach((_, t) => df.set(t, (df.get(t)||0)+1));
+});
+const avg = totalLen / N;
+
+function search(q, scope, n) {
+  const qt = [...new Set(terms(q).filter(t => !STOP.has(t)))];
+  if (!qt.length) return [];
+  const phrase = q.trim().toLowerCase();
+  const res = [];
+  for (const c of CHUNKS) {
+    if (scope && DOCS[c.d].g !== scope) continue;
+    let s = 0;
+    for (const t of qt) {
+      const f = c.tf.get(t); if (!f) continue;
+      const idf = Math.log(1 + (N - df.get(t) + .5) / (df.get(t) + .5));
+      s += idf * (f * 2.2) / (f + 1.2 * (.25 + .75 * c.len / avg));
+    }
+    if (!s) continue;
+    if (phrase.length > 5 && c.lc.includes(phrase)) s *= 2;
+    res.push({c, s});
+  }
+  return res.sort((a,b)=>b.s-a.s).slice(0, n).map(r => ({...r, qt}));
+}
+const esc = s => s.replace(/[&<>]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[m]));
+function hl(text, qt) {
+  const words = qt.filter(t => t.length > 2).sort((a,b)=>b.length-a.length).map(t => t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  let h = esc(text); if (!words.length) return h;
+  return h.replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>');
+}
+let last = [];
+function run() {
+  const q = $('q').value.trim();
+  if (!q) { $('res').innerHTML = ''; $('stats').textContent = ''; last = []; return; }
+  const t0 = performance.now();
+  last = search(q, $('scope').value, +$('topn').value);
+  $('stats').textContent = `${last.length} passages in ${(performance.now()-t0).toFixed(0)} ms`;
+  $('res').innerHTML = last.length ? last.map((r,i) => {
+    const d = DOCS[r.c.d];
+    return `<div class="hit"><div class="src"><span>[${i+1}] ${esc(d.n)} &middot; ${d.pages > 1 ? 'page ' + r.c.p : 'summary'}</span><span class="score">score ${r.s.toFixed(1)}</span></div><div class="txt">${hl(r.c.t, r.qt)}</div></div>`;
+  }).join('') : '<p>No matching passage found in the indexed documents.</p>';
+}
+let timer; $('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 200); });
+$('scope').onchange = $('topn').onchange = run;
+$('copyPrompt').onclick = async () => {
+  if (!last.length) return;
+  const ctx = last.map((r,i) => `[${i+1}] (${DOCS[r.c.d].n}, p.${r.c.p})\n${r.c.t}`).join('\n\n');
+  const p = `Answer the question using ONLY the passages below. Cite passages as [n] with document and page. If the passages do not answer it, say so.\n\nQuestion: ${$('q').value}\n\nPassages:\n${ctx}`;
+  await navigator.clipboard.writeText(p); $('stats').textContent = 'Prompt copied to clipboard.';
+};
+$('docs').innerHTML = DOCS.map(d => `<div>${esc(d.g)}: ${esc(d.n)} (${d.pages} p)</div>`).join('');
+if (location.hash.length > 1) { $('q').value = decodeURIComponent(location.hash.slice(1)); run(); }
+</script>
+</body>
+</html>

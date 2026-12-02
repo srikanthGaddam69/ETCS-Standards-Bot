@@ -1,0 +1,4 @@
+raw/
+data/
+tools/pdfbox.jar
+*.pdf
